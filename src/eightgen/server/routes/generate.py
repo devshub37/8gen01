@@ -27,7 +27,7 @@ def get_agent(request: Request) -> Agent:
 
 
 class GenerateRequest(BaseModel):
-    prompt: str = Field(default="", max_length=4000)
+    prompt: str = Field(default="", max_length=12000)
     category: Optional[str] = Field(default=None, max_length=64)
     model: Optional[str] = Field(default=None, max_length=128)
     instant: bool = False

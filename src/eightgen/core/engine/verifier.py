@@ -2,9 +2,9 @@
 
 Runs extracted scripts inside an isolated ``node:vm`` browser/Canvas2D/Audio
 sandbox (with zero filesystem, network, or Node host privileges), advances
-animation frames, simulates keyboard/pointer input, and catches runtime bugs
-(ReferenceError, TypeError, infinite loops, blank canvases) before a game is
-ever persisted.
+animation frames, clicks menu/start buttons, simulates keyboard/pointer drag
+input, and catches runtime bugs (ReferenceError, TypeError, infinite loops,
+blank canvases) before a game is ever persisted.
 """
 
 from __future__ import annotations
@@ -30,8 +30,15 @@ def runtime_probe_enabled() -> bool:
     )
 
 
+_CATALOG_TAGS = frozenset({
+    "canvas", "div", "span", "button", "input", "select", "textarea", "option",
+    "label", "p", "h1", "h2", "h3", "h4", "section", "main", "header", "footer",
+    "nav", "ul", "ol", "li", "a", "svg", "img", "form", "strong", "em",
+})
+
+
 class _DOMCatalogParser(HTMLParser):
-    """Extract declared element IDs/tags and non-module script bodies."""
+    """Extract declared element IDs/classes/tags and non-module script bodies."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -40,33 +47,46 @@ class _DOMCatalogParser(HTMLParser):
         self._in_script = False
         self._script_type = ""
         self._script_buf: List[str] = []
+        self._capture_btn_idx: Optional[int] = None
+        self._btn_text: List[str] = []
 
     def handle_starttag(self, tag: str, attrs) -> None:
+        tag_low = tag.lower()
         attr_map = {str(k).lower(): str(v or "") for k, v in attrs}
-        if tag == "script" and not self._in_script:
+        if tag_low == "script" and not self._in_script:
             self._in_script = True
             self._script_type = attr_map.get("type", "").lower()
             self._script_buf = []
             return
-        if tag in ("canvas", "div", "span", "button", "p", "h1", "h2", "section", "main"):
-            info: Dict[str, str] = {"tag": tag.lower()}
-            if "id" in attr_map and attr_map["id"]:
-                info["id"] = attr_map["id"]
-            if "width" in attr_map and attr_map["width"]:
-                info["width"] = attr_map["width"]
-            if "height" in attr_map and attr_map["height"]:
-                info["height"] = attr_map["height"]
-            if "id" in info or tag.lower() == "canvas":
-                self.elements.append(info)
+        if tag_low in _CATALOG_TAGS or "id" in attr_map:
+            info: Dict[str, str] = {"tag": tag_low}
+            for key in ("id", "class", "type", "value", "width", "height"):
+                if attr_map.get(key):
+                    info[key] = attr_map[key]
+            if "checked" in attr_map:
+                info["checked"] = "1"
+            self.elements.append(info)
+            if tag_low == "button":
+                self._capture_btn_idx = len(self.elements) - 1
+                self._btn_text = []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "script" and self._in_script:
+        tag_low = tag.lower()
+        if tag_low == "script" and self._in_script:
             self._in_script = False
             self.scripts.append((self._script_type, "".join(self._script_buf)))
+        elif tag_low == "button" and self._capture_btn_idx is not None:
+            txt = " ".join("".join(self._btn_text).split())[:64]
+            if txt:
+                self.elements[self._capture_btn_idx]["text"] = txt
+            self._capture_btn_idx = None
+            self._btn_text = []
 
     def handle_data(self, data: str) -> None:
         if self._in_script:
             self._script_buf.append(data)
+        elif self._capture_btn_idx is not None:
+            self._btn_text.append(data)
 
     def close(self) -> None:
         super().close()
@@ -121,8 +141,7 @@ function makeEmitter() {
         }
       }
       return true;
-    },
-    _has(type) { return Boolean(listeners[type] && listeners[type].length); }
+    }
   };
 }
 
@@ -133,7 +152,7 @@ function makeCtx2d(canvas, isVisible) {
   return {
     canvas,
     fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
-    globalAlpha: 1, globalCompositeOperation: 'source-over', font: '14px sans-serif',
+    lineDashOffset: 0, globalAlpha: 1, globalCompositeOperation: 'source-over', font: '14px sans-serif',
     textAlign: 'left', textBaseline: 'alphabetic', shadowColor: 'transparent', shadowBlur: 0,
     shadowOffsetX: 0, shadowOffsetY: 0, imageSmoothingEnabled: true,
     save: noop, restore: noop, translate: noop, rotate: noop, scale: noop, transform: noop, setTransform: noop,
@@ -154,33 +173,84 @@ function makeCtx2d(canvas, isVisible) {
 const byId = new Map();
 const allElements = [];
 
-function createMockElement(tagName, idVal, wVal, hVal, inDom = false) {
+function matchesSimpleSelector(el, sel) {
+  const s = sel.trim();
+  if (!s) return false;
+  let rest = s;
+  const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+  if (tagMatch) {
+    if (el.tagName.toLowerCase() !== tagMatch[0].toLowerCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  const idMatches = rest.match(/#[a-zA-Z0-9_-]+/g) || [];
+  for (const m of idMatches) {
+    if (el.id !== m.slice(1)) return false;
+  }
+  const clsMatches = rest.match(/\.[a-zA-Z0-9_-]+/g) || [];
+  for (const m of clsMatches) {
+    if (!el.classList.contains(m.slice(1))) return false;
+  }
+  return Boolean(tagMatch || idMatches.length || clsMatches.length);
+}
+
+function queryMatchAll(selector) {
+  const groups = String(selector || '').split(',').map(s => s.trim()).filter(Boolean);
+  const found = [];
+  for (const g of groups) {
+    const parts = g.split(/\s+/).filter(Boolean);
+    const leaf = parts[parts.length - 1];
+    for (const el of allElements) {
+      if (matchesSimpleSelector(el, leaf) && found.indexOf(el) === -1) found.push(el);
+    }
+  }
+  return found;
+}
+
+function createMockElement(metaOrTag, idVal, wVal, hVal, inDom = false) {
+  const meta = typeof metaOrTag === 'object' ? metaOrTag : { tag: metaOrTag, id: idVal, width: wVal, height: hVal };
   const emitter = makeEmitter();
-  const classes = new Set();
+  const classes = new Set(String(meta.class || '').split(/\s+/).filter(Boolean));
+  const attrs = Object.create(null);
   let _innerHTML = '';
-  let _textContent = '';
+  let _textContent = meta.text || '';
   const el = {
-    tagName: String(tagName || 'div').toUpperCase(),
-    id: idVal || '',
+    tagName: String(meta.tag || 'div').toUpperCase(),
+    id: meta.id || '',
     _inDom: inDom,
-    className: '',
+    className: meta.class || '',
+    type: meta.type || '',
+    value: meta.value !== undefined ? String(meta.value) : '',
+    checked: Boolean(meta.checked),
+    disabled: false,
     children: [],
     style: {},
     dataset: {},
-    width: Number(wVal) || 800,
-    height: Number(hVal) || 600,
-    offsetWidth: Number(wVal) || 800,
-    offsetHeight: Number(hVal) || 600,
-    clientWidth: Number(wVal) || 800,
-    clientHeight: Number(hVal) || 600,
+    width: Number(meta.width) || 800,
+    height: Number(meta.height) || 600,
+    offsetWidth: Number(meta.width) || 800,
+    offsetHeight: Number(meta.height) || 600,
+    clientWidth: Number(meta.width) || 800,
+    clientHeight: Number(meta.height) || 600,
     classList: {
-      add: (...c) => c.forEach(x => classes.add(x)),
-      remove: (...c) => c.forEach(x => classes.delete(x)),
-      toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),
+      add: (...c) => c.forEach(x => { classes.add(x); el.className = Array.from(classes).join(' '); }),
+      remove: (...c) => c.forEach(x => { classes.delete(x); el.className = Array.from(classes).join(' '); }),
+      toggle: (c, f) => {
+        const res = (f === undefined ? (classes.has(c) ? (classes.delete(c), false) : (classes.add(c), true)) : (f ? (classes.add(c), true) : (classes.delete(c), false)));
+        el.className = Array.from(classes).join(' ');
+        return res;
+      },
       contains: (c) => classes.has(c)
     },
-    setAttribute(k, v) { if (k === 'id') { el.id = String(v); byId.set(el.id, el); } },
-    getAttribute(k) { return k === 'id' ? el.id : null; },
+    setAttribute(k, v) {
+      attrs[k] = String(v);
+      if (k === 'id') { el.id = String(v); byId.set(el.id, el); }
+      if (k === 'class') {
+        classes.clear();
+        String(v).split(/\s+/).filter(Boolean).forEach(x => classes.add(x));
+        el.className = String(v);
+      }
+    },
+    getAttribute(k) { return k === 'id' ? el.id : (k in attrs ? attrs[k] : null); },
     appendChild(child) {
       if (child) {
         const mark = (n) => { n._inDom = true; if (n.children) n.children.forEach(mark); };
@@ -194,9 +264,10 @@ function createMockElement(tagName, idVal, wVal, hVal, inDom = false) {
     remove() {},
     focus() {},
     blur() {},
+    click() { el.dispatchEvent({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }); },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: el.width || 800, height: el.height || 600, right: el.width || 800, bottom: el.height || 600 }),
-    querySelector: (sel) => documentObj.querySelector(sel),
-    querySelectorAll: () => [],
+    querySelector: (sel) => queryMatchAll(sel)[0] || null,
+    querySelectorAll: (sel) => queryMatchAll(sel),
     addEventListener: emitter.addEventListener,
     removeEventListener: emitter.removeEventListener,
     dispatchEvent(evt) {
@@ -220,11 +291,11 @@ function createMockElement(tagName, idVal, wVal, hVal, inDom = false) {
   return el;
 }
 
-const bodyEl = createMockElement('body', '', 800, 600, true);
-const headEl = createMockElement('head', '', 800, 600, true);
+const bodyEl = createMockElement({ tag: 'body' }, '', 800, 600, true);
+const headEl = createMockElement({ tag: 'head' }, '', 800, 600, true);
 
 for (const meta of elementsMeta) {
-  const el = createMockElement(meta.tag, meta.id || '', meta.width || 800, meta.height || 600, true);
+  const el = createMockElement(meta, meta.id || '', meta.width || 800, meta.height || 600, true);
   if (meta.tag === 'canvas') hasCanvas = true;
   if (el.id) byId.set(el.id, el);
   allElements.push(el);
@@ -235,23 +306,15 @@ const docEmitter = makeEmitter();
 const documentObj = {
   body: bodyEl,
   head: headEl,
-  documentElement: createMockElement('html', ''),
+  documentElement: createMockElement({ tag: 'html' }),
   hidden: false,
   visibilityState: 'visible',
   activeElement: bodyEl,
   getElementById(id) { return byId.get(String(id)) || null; },
-  querySelector(sel) {
-    if (!sel) return null;
-    if (sel.startsWith('#')) return byId.get(sel.slice(1)) || null;
-    const low = sel.toLowerCase();
-    return allElements.find(e => e.tagName.toLowerCase() === low) || null;
-  },
-  querySelectorAll(sel) {
-    const low = String(sel || '').toLowerCase();
-    return allElements.filter(e => e.tagName.toLowerCase() === low);
-  },
+  querySelector: (sel) => queryMatchAll(sel)[0] || null,
+  querySelectorAll: (sel) => queryMatchAll(sel),
   createElement(tag) {
-    const el = createMockElement(tag, '');
+    const el = createMockElement({ tag: String(tag).toLowerCase() });
     if (String(tag).toLowerCase() === 'canvas') hasCanvas = true;
     allElements.push(el);
     return el;
@@ -291,7 +354,7 @@ function makeAudioContext() {
 
 const winEmitter = makeEmitter();
 const sandbox = {
-  console: { log: () => {}, warn: () => {}, error: (...a) => {}, info: () => {}, debug: () => {} },
+  console: { log: () => {}, warn: () => {}, error: () => {}, info: () => {}, debug: () => {} },
   Math, Number, String, Boolean, Array, Object, Date, JSON, RegExp, Map, Set, WeakMap, WeakSet,
   Promise, Error, TypeError, RangeError, SyntaxError, Float32Array, Uint8ClampedArray, Int32Array,
   parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
@@ -302,6 +365,10 @@ const sandbox = {
   AudioContext: makeAudioContext,
   webkitAudioContext: makeAudioContext,
   Image: function Image() { this.onload = null; this.src = ''; },
+  Path2D: function Path2D() { const noop = () => {}; this.moveTo = noop; this.lineTo = noop; this.arc = noop; this.rect = noop; this.closePath = noop; this.addPath = noop; },
+  DOMMatrix: function DOMMatrix() {},
+  ResizeObserver: function ResizeObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+  matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
   KeyboardEvent: function KeyboardEvent(type, init = {}) {
     this.type = type; this.key = init.key || ''; this.code = init.code || '';
     this.keyCode = init.keyCode || 0; this.bubbles = true; this.preventDefault = () => {};
@@ -329,6 +396,8 @@ const sandbox = {
     return id;
   },
   clearInterval(id) { timers.delete(id); },
+  requestIdleCallback(fn) { return sandbox.setTimeout(fn, 0); },
+  cancelIdleCallback(id) { sandbox.clearTimeout(id); },
   addEventListener: winEmitter.addEventListener,
   removeEventListener: winEmitter.removeEventListener,
   dispatchEvent: winEmitter.dispatchEvent
@@ -396,18 +465,31 @@ for (let i = 0; i < scripts.length; i++) {
 }
 
 if (errors.length === 0) {
-  const dcl = { type: 'DOMContentLoaded', preventDefault() {} };
-  docEmitter.dispatchEvent.call(documentObj, dcl);
+  docEmitter.dispatchEvent.call(documentObj, { type: 'DOMContentLoaded', preventDefault() {} });
   winEmitter.dispatchEvent.call(sandbox, { type: 'load', preventDefault() {} });
 
-  stepFrames(8);
+  stepFrames(6);
+
+  // Click any menu Start/Play button first so menu-gated games start cleanly
+  const startBtns = allElements.filter(el =>
+    el.tagName === 'BUTTON' &&
+    String(el.className || '').indexOf('eg-tbtn') === -1 &&
+    /(play|start|begin|launch|go|new)/i.test((el.id || '') + ' ' + (el.className || '') + ' ' + (el.textContent || ''))
+  );
+  for (const btn of startBtns.slice(0, 2)) {
+    btn.dispatchEvent({ type: 'click', target: btn, preventDefault() {}, stopPropagation() {} });
+  }
+
   dispatchKey('keydown', 'Space', ' ');
   dispatchKey('keyup', 'Space', ' ');
-  dispatchPointer('pointerdown', 300, 240);
-  dispatchPointer('mousedown', 300, 240);
-  dispatchPointer('click', 300, 240);
-  dispatchPointer('pointerup', 300, 240);
-  stepFrames(6);
+  dispatchPointer('pointerdown', 220, 320);
+  dispatchPointer('mousedown', 220, 320);
+  dispatchPointer('pointermove', 140, 380);
+  dispatchPointer('mousemove', 140, 380);
+  dispatchPointer('click', 220, 320);
+  dispatchPointer('pointerup', 140, 380);
+  dispatchPointer('mouseup', 140, 380);
+  stepFrames(8);
 
   dispatchKey('keydown', 'ArrowRight', 'ArrowRight');
   dispatchKey('keydown', 'KeyW', 'w');
@@ -466,7 +548,7 @@ class RuntimeVerifier:
                 timeout=timeout_sec,
             )
         except (OSError, subprocess.TimeoutExpired):
-            return None  # Tooling timeout/unavailable: never fail a game silently
+            return None
 
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()

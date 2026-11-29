@@ -256,9 +256,15 @@ _STOP_TITLE_WORDS = frozenset({
 
 def infer_game_title(prompt: str, fallback: str = "Arcade Odyssey") -> str:
     """Derive a crisp, clean game title from a natural-language prompt."""
+    text = prompt or ""
+    quoted = re.search(r'["“]([^"”\n]{3,60})["”]', text)
+    if quoted:
+        candidate = quoted.group(1).strip()
+        if candidate:
+            return candidate
     words = [
         re.sub(r"[^A-Za-z0-9'-]", "", w)
-        for w in (prompt or "").split()
+        for w in text.split()
     ]
     kept = [
         w.capitalize() if not w.isupper() else w

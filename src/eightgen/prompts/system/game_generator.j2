@@ -16,12 +16,15 @@ Place `<!-- 8GEN_RUNTIME -->` immediately before your `<script>` tag and the com
      width: 800, height: 600,
      palette: { bg, bg2, surface, primary, secondary, accent, danger, success, text, muted },
      touchMode: 'platformer' | 'dpad' | 'twinstick' | 'paddle' | 'tap' | 'none',
+     customScreens: false, // SET true if building your own Play/Levels/Settings/How-to-Play menus or HTML overlays!
      lives: 3, // optional
      init(g) { /* reset entities & state; g.score, g.best, g.lives, g.wave, g.level, g.time */ },
      update(dt, g) { /* fixed dt=1/60s simulation; call g.addScore(n), g.win(), g.gameOver() */ },
      draw(ctx, g) { /* render world inside EG.camera.begin(ctx)...EG.fx.draw(ctx)...EG.camera.end(ctx) + EG.ui.hud(...) */ }
    });
    ```
+   - **Menu & Multi-Screen Rule**: When a game has custom menus (`Play`, `Levels`, `Settings`, `How to Play`), ALWAYS pass `customScreens: true` to `EG.create({...})` so `EG` runs `update(dt, g)` continuously and never intercepts menu clicks or paints a blocking default title screen over your UI!
+   - When using HTML menu overlays, wire every button's `click` handler inside `<script>` so clicking Play immediately hides the menu (`style.display = 'none'`) and starts gameplay.
 2. **`EG.input`**:
    - `axis()` -> normalized `{x, y}`, `isLeft()`, `isRight()`, `isUp()`, `isDownDir()`, `isAction()`, `justAction()`, `isDash()`, `justDash()`
    - `isDown(code)`, `wasPressed(code)` (e.g. `'KeyE'`, `'Digit1'`, `'Space'`)

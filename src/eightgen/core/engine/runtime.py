@@ -12,23 +12,8 @@ RUNTIME_START_MARKER = "/* 8GEN:RUNTIME:START */"
 RUNTIME_END_MARKER = "/* 8GEN:RUNTIME:END */"
 RUNTIME_PLACEHOLDER = "<!-- 8GEN_RUNTIME -->"
 
-EIGHTGEN_SHELL_CSS = """
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html, body {
-  width: 100%; height: 100%; overflow: hidden;
-  background: var(--eg-bg, #070b14); color: var(--eg-text, #f8fafc);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  user-select: none; -webkit-user-select: none; touch-action: none;
-}
-body { display: flex; align-items: center; justify-content: center; }
-#eg-shell, #shell {
-  position: relative; width: 100%; height: 100%;
-  display: flex; align-items: center; justify-content: center; overflow: hidden;
-}
-canvas {
-  display: block; max-width: 100%; max-height: 100%;
-  object-fit: contain; outline: none; cursor: crosshair;
-}
+# Scoped exclusively to the EG touch overlay so it never overrides custom game CSS.
+EIGHTGEN_TOUCH_CSS = """
 #eg-touch-layer {
   position: absolute; inset: auto 0 14px 0; display: none;
   justify-content: space-between; align-items: flex-end;
@@ -55,6 +40,30 @@ body.eg-touch #eg-touch-layer.eg-active { display: flex; }
   background: rgba(56, 189, 248, 0.45); border-color: #38bdf8; transform: scale(0.95);
 }
 """.strip()
+
+# Full responsive canvas shell CSS used only when the document has no <style> tag.
+EIGHTGEN_SHELL_CSS = (
+    """
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: var(--eg-bg, #070b14); color: var(--eg-text, #f8fafc);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
+body { display: flex; align-items: center; justify-content: center; }
+#eg-shell, #shell {
+  position: relative; width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+canvas {
+  display: block; max-width: 100%; max-height: 100%;
+  object-fit: contain; outline: none; cursor: crosshair;
+}
+"""
+    + "\n"
+    + EIGHTGEN_TOUCH_CSS
+).strip()
 
 EIGHTGEN_RUNTIME_JS = r"""
 /* 8GEN:RUNTIME:START */
@@ -299,11 +308,12 @@ EIGHTGEN_RUNTIME_JS = r"""
       } catch (e) {}
     }
     const SCALE = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5];
-    return {
+    const api = {
       init, tone, playTone: tone, noise,
       setMuted(v) { muted = Boolean(v); return muted; },
       toggleMute() { muted = !muted; return muted; },
       isMuted() { return muted; },
+      play(kind) { if (kind && typeof api[kind] === 'function') api[kind](); else api.click(); },
       laser: () => tone(900, 'sawtooth', 0.10, 160, 0.13),
       fire: () => tone(780, 'square', 0.09, 140, 0.12),
       shoot: () => tone(880, 'sawtooth', 0.10, 150, 0.13),
@@ -321,6 +331,7 @@ EIGHTGEN_RUNTIME_JS = r"""
       gameover: () => { tone(330, 'sawtooth', 0.18, 196, 0.18); tone(196, 'sawtooth', 0.36, 72, 0.22, 0.18); },
       click: () => tone(640, 'sine', 0.035, 880, 0.09)
     };
+    return api;
   })();
 
   // Particle System, Shockwave Rings, Trails, Screen Flash & Hitstop
@@ -353,6 +364,7 @@ EIGHTGEN_RUNTIME_JS = r"""
       }
     }
     burst(x, y, color, count, speed, opts) { this.spawnBurst(x, y, color, count, speed, opts); }
+    emit(x, y, color, count, speed, opts) { this.spawnBurst(x, y, color, count, speed, opts); }
     ring(x, y, color = '#38bdf8', maxRadius = 48, duration = 0.32) {
       this.rings.push({ x, y, color, r: 4, maxR: maxRadius, life: duration, maxLife: duration });
     }
@@ -611,7 +623,7 @@ EIGHTGEN_RUNTIME_JS = r"""
     const released = Object.create(null);
     const touchVirtual = Object.create(null);
     let ptrX = 0, ptrY = 0, ptrDown = false, ptrJustDown = false, ptrJustUp = false;
-    let swipeStart = null, swipeDir = null, interacted = false, boundCanvas = null;
+    let swipeStart = null, swipeDir = null, interacted = false, suppressAction = false;
 
     function isEditable(el) {
       return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
@@ -630,11 +642,12 @@ EIGHTGEN_RUNTIME_JS = r"""
     global.addEventListener('keyup', (e) => {
       keys[e.code] = false; keys[e.key] = false;
       released[e.code] = true; released[e.key] = true;
+      if (e.code === 'Space' || e.key === ' ') suppressAction = false;
     });
     global.addEventListener('blur', () => {
       Object.keys(keys).forEach((k) => { keys[k] = false; });
       Object.keys(touchVirtual).forEach((k) => { touchVirtual[k] = false; });
-      ptrDown = false;
+      ptrDown = false; suppressAction = false;
     });
 
     function mapClient(canvas, clientX, clientY) {
@@ -646,8 +659,8 @@ EIGHTGEN_RUNTIME_JS = r"""
     }
 
     function bindCanvas(canvas) {
-      if (!canvas) return;
-      boundCanvas = canvas;
+      if (!canvas || canvas.__egBound) return;
+      canvas.__egBound = true;
       if (canvas.setAttribute) canvas.setAttribute('tabindex', '0');
       if (canvas.style) canvas.style.outline = 'none';
 
@@ -686,7 +699,10 @@ EIGHTGEN_RUNTIME_JS = r"""
         if (e.preventDefault) e.preventDefault();
       }, { passive: false });
 
-      const onUp = () => { if (ptrDown) ptrJustUp = true; ptrDown = false; swipeStart = null; };
+      const onUp = () => {
+        if (ptrDown) ptrJustUp = true;
+        ptrDown = false; swipeStart = null; suppressAction = false;
+      };
       global.addEventListener('mouseup', onUp);
       global.addEventListener('pointerup', onUp);
       global.addEventListener('touchend', onUp);
@@ -757,15 +773,21 @@ EIGHTGEN_RUNTIME_JS = r"""
 
     return {
       bindCanvas, mountTouch,
+      consumeTransition() {
+        suppressAction = true;
+        ptrJustDown = false;
+        Object.keys(pressed).forEach((k) => { delete pressed[k]; });
+      },
       isDown: (code) => Boolean(keys[code] || touchVirtual[code]),
       wasPressed: (code) => Boolean(pressed[code]),
+      justPressed: (code) => Boolean(pressed[code]),
       wasReleased: (code) => Boolean(released[code]),
       isLeft: () => Boolean(keys.ArrowLeft || keys.KeyA || keys.a || keys.A || touchVirtual.left),
       isRight: () => Boolean(keys.ArrowRight || keys.KeyD || keys.d || keys.D || touchVirtual.right),
       isUp: () => Boolean(keys.ArrowUp || keys.KeyW || keys.w || keys.W || touchVirtual.up),
       isDownDir: () => Boolean(keys.ArrowDown || keys.KeyS || keys.s || keys.S || touchVirtual.down),
-      isAction: () => Boolean(keys.Space || keys[' '] || keys.KeyZ || keys.z || keys.Enter || ptrDown || touchVirtual.action),
-      justAction: () => Boolean(pressed.Space || pressed[' '] || pressed.KeyZ || pressed.Enter || ptrJustDown || pressed.action),
+      isAction: () => !suppressAction && Boolean(keys.Space || keys[' '] || keys.KeyZ || keys.z || keys.Enter || ptrDown || touchVirtual.action),
+      justAction: () => !suppressAction && Boolean(pressed.Space || pressed[' '] || pressed.KeyZ || pressed.Enter || ptrJustDown || pressed.action),
       isDash: () => Boolean(keys.ShiftLeft || keys.ShiftRight || keys.KeyX || keys.x || touchVirtual.dash),
       justDash: () => Boolean(pressed.ShiftLeft || pressed.ShiftRight || pressed.KeyX || pressed.dash),
       axis() {
@@ -777,7 +799,12 @@ EIGHTGEN_RUNTIME_JS = r"""
       },
       pointer() {
         const w = camera.screenToWorld(ptrX, ptrY);
-        return { x: ptrX, y: ptrY, worldX: w.x, worldY: w.y, isDown: ptrDown, justDown: ptrJustDown, justUp: ptrJustUp };
+        return {
+          x: ptrX, y: ptrY, worldX: w.x, worldY: w.y,
+          isDown: !suppressAction && ptrDown,
+          justDown: !suppressAction && ptrJustDown,
+          justUp: ptrJustUp
+        };
       },
       swipe() { const s = swipeDir; swipeDir = null; return s; },
       hasInteracted: () => interacted,
@@ -873,41 +900,36 @@ EIGHTGEN_RUNTIME_JS = r"""
     }
   };
 
+  function hasInteractiveDomMenu() {
+    if (!document.querySelectorAll) return false;
+    const btns = document.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (!b || (b.className && String(b.className).indexOf('eg-tbtn') !== -1)) continue;
+      const sig = ((b.id || '') + ' ' + (b.className || '') + ' ' + (b.textContent || '')).toLowerCase();
+      if (/(play|start|begin|launch|level|menu|settings|how)/.test(sig)) return true;
+    }
+    return false;
+  }
+
   // Managed Game Lifecycle Shell
   function create(config = {}) {
     const W = config.width || 800;
     const H = config.height || 600;
     const palette = config.palette || {};
-    let canvas = document.getElementById(config.canvasId || 'gameCanvas') || document.querySelector('canvas');
-    if (!canvas && document.body && document.createElement) {
-      let shell = document.getElementById('eg-shell') || document.getElementById('shell');
-      if (!shell) {
-        shell = document.createElement('div');
-        shell.id = 'eg-shell';
-        document.body.appendChild(shell);
-      }
-      canvas = document.createElement('canvas');
-      canvas.id = config.canvasId || 'gameCanvas';
-      shell.appendChild(canvas);
-    }
-    if (canvas) {
-      canvas.width = W;
-      canvas.height = H;
-      input.bindCanvas(canvas);
-    }
-    input.mountTouch(config.touchMode || 'none');
-    const ctx = canvas ? canvas.getContext('2d') : null;
-    camera.reset(W, H, config.worldW || W, config.worldH || H);
-
     const hsKey = config.highScoreKey || ('8gen_hs_' + String(config.title || 'game').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32));
     const FIXED = 1 / 60;
-    let lastTs = 0, accumulator = 0, rafId = 0, isNewBest = false, endLock = 0;
+    let lastTs = 0, accumulator = 0, rafId = 0, isNewBest = false, endLock = 0, booted = false;
+
+    const customScreens = config.customScreens === undefined ? hasInteractiveDomMenu() : Boolean(config.customScreens);
 
     const game = {
-      width: W, height: H, canvas, ctx, palette,
-      state: config.startInPlaying ? 'PLAYING' : 'MENU',
-      score: 0, best: storage.getNum(hsKey, 0), wave: 1, level: 1, lives: 3, time: 0,
+      width: W, height: H, w: W, h: H, canvas: null, ctx: null, palette,
+      input, sfx, fx, camera, gfx, phys, ui, rng, storage,
+      state: (config.startInPlaying || customScreens) ? 'PLAYING' : 'MENU',
+      score: 0, best: storage.getNum(hsKey, 0), wave: 1, level: 1, lives: config.lives || 3, time: 0,
       setState(next) { game.state = next; },
+      start() { game.state = 'PLAYING'; input.consumeTransition(); },
       addScore(pts) {
         game.score += pts;
         if (game.score > game.best) {
@@ -922,6 +944,7 @@ EIGHTGEN_RUNTIME_JS = r"""
         fx.clear();
         camera.reset(W, H, config.worldW || W, config.worldH || H);
         game.state = 'PLAYING';
+        input.consumeTransition();
         if (config.init) config.init(game);
       },
       win() {
@@ -933,54 +956,91 @@ EIGHTGEN_RUNTIME_JS = r"""
         game.state = 'GAMEOVER'; endLock = 0.35; sfx.gameover();
       },
       pause() { if (game.state === 'PLAYING') game.state = 'PAUSED'; },
-      resume() { if (game.state === 'PAUSED') game.state = 'PLAYING'; }
+      resume() { if (game.state === 'PAUSED') game.state = 'PLAYING'; },
+      stop() { if (rafId) global.cancelAnimationFrame(rafId); }
     };
 
-    if (config.init) config.init(game);
-
-    global.addEventListener('keydown', (e) => {
-      if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
-        if (game.state === 'PLAYING') game.pause();
-        else if (game.state === 'PAUSED') game.resume();
-      } else if (e.key === 'r' || e.key === 'R') {
-        game.reset();
-      } else if (e.key === 'm' || e.key === 'M') {
-        sfx.toggleMute();
+    function boot() {
+      if (booted) return;
+      booted = true;
+      let canvas = document.getElementById(config.canvasId || 'gameCanvas') || document.querySelector('canvas');
+      if (!canvas && document.body && document.createElement) {
+        let shell = document.getElementById('eg-shell') || document.getElementById('shell');
+        if (!shell) {
+          shell = document.createElement('div');
+          shell.id = 'eg-shell';
+          document.body.appendChild(shell);
+        }
+        canvas = document.createElement('canvas');
+        canvas.id = config.canvasId || 'gameCanvas';
+        shell.appendChild(canvas);
       }
-    });
-    if (document.addEventListener) {
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden && game.state === 'PLAYING') game.pause();
-      });
-    }
-    global.addEventListener('blur', () => { if (game.state === 'PLAYING') game.pause(); });
-    if (canvas) {
-      canvas.addEventListener('pointerdown', () => {
-        if (game.state === 'PAUSED') game.resume();
-        else if (game.state === 'MENU' || ((game.state === 'GAMEOVER' || game.state === 'WON') && endLock <= 0)) {
+      if (canvas) {
+        canvas.width = W;
+        canvas.height = H;
+        input.bindCanvas(canvas);
+      }
+      input.mountTouch(config.touchMode || 'none');
+      game.canvas = canvas;
+      game.ctx = canvas ? canvas.getContext('2d') : null;
+      camera.reset(W, H, config.worldW || W, config.worldH || H);
+
+      if (config.init) config.init(game);
+
+      global.addEventListener('keydown', (e) => {
+        if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+          if (game.state === 'PLAYING') game.pause();
+          else if (game.state === 'PAUSED') game.resume();
+        } else if (!customScreens && (e.key === 'r' || e.key === 'R')) {
           game.reset();
+        } else if (e.key === 'm' || e.key === 'M') {
+          sfx.toggleMute();
         }
       });
+      if (document.addEventListener) {
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden && game.state === 'PLAYING') game.pause();
+        });
+      }
+      global.addEventListener('blur', () => { if (game.state === 'PLAYING') game.pause(); });
+      if (canvas && !customScreens) {
+        canvas.addEventListener('pointerdown', () => {
+          if (game.state === 'PAUSED') { game.resume(); input.consumeTransition(); }
+          else if (game.state === 'MENU' || ((game.state === 'GAMEOVER' || game.state === 'WON') && endLock <= 0)) {
+            game.reset();
+          }
+        });
+      }
+
+      rafId = global.requestAnimationFrame(loop);
     }
 
     function step(dt) {
       if (endLock > 0) endLock -= dt;
-      if (game.state === 'MENU') {
-        if (input.justAction()) game.reset();
-        input.endTick();
-        return;
-      }
-      if (game.state === 'PAUSED') {
-        if (input.justAction()) game.resume();
-        input.endTick();
-        return;
-      }
-      if (game.state === 'GAMEOVER' || game.state === 'WON') {
+      if (!customScreens) {
+        if (game.state === 'MENU') {
+          if (input.justAction()) game.reset();
+          input.endTick();
+          return;
+        }
+        if (game.state === 'PAUSED') {
+          if (input.justAction()) { game.resume(); input.consumeTransition(); }
+          input.endTick();
+          return;
+        }
+        if (game.state === 'GAMEOVER' || game.state === 'WON') {
+          fx.update(dt);
+          if (endLock <= 0 && input.justAction()) game.reset();
+          input.endTick();
+          return;
+        }
+      } else if (game.state === 'PAUSED') {
+        if (config.update) config.update(0, game);
         fx.update(dt);
-        if (endLock <= 0 && input.justAction()) game.reset();
         input.endTick();
         return;
       }
+
       if (fx.hitstopTimer > 0) {
         fx.hitstopTimer -= dt;
         fx.update(dt);
@@ -1001,11 +1061,12 @@ EIGHTGEN_RUNTIME_JS = r"""
     }
 
     function render() {
+      const ctx = game.ctx;
       if (!ctx) return;
       ctx.clearRect(0, 0, W, H);
       if (config.draw) config.draw(ctx, game);
       fx.drawOverlay(ctx, W, H);
-      if (!config.customScreens) {
+      if (!customScreens) {
         if (game.state === 'MENU') {
           ui.titleScreen(ctx, W, H, {
             title: config.title || 'Arcade Game',
@@ -1040,14 +1101,18 @@ EIGHTGEN_RUNTIME_JS = r"""
       render();
       rafId = global.requestAnimationFrame(loop);
     }
-    rafId = global.requestAnimationFrame(loop);
-    game.stop = () => { if (rafId) global.cancelAnimationFrame(rafId); };
+
+    if (!document.body && document.readyState === 'loading' && document.addEventListener) {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
     return game;
   }
 
   const EG = {
     VERSION: '2.0.0',
-    storage, rng, createRng, phys, sfx, fx, ParticleFX, camera, gfx, input, ui, create
+    storage, rng, createRng, phys, sfx, fx, ParticleFX, camera, gfx, input, ui, create, start: create
   };
   global.EG = EG;
   global.Sound = global.Sound || sfx;
