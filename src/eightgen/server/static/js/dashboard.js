@@ -309,7 +309,10 @@ function injectControlShimIntoHtml(html) {
       event = document.createEvent("Event");
       event.initEvent(init.key, true, true);
     }
-    (document.body || document).dispatchEvent(event);
+    var keyTarget = (document.activeElement && document.activeElement !== document.body)
+      ? document.activeElement
+      : (document.body || document);
+    keyTarget.dispatchEvent(event);
   }
   window.addEventListener("message", function (e) {
     if (e.source !== window.parent) return;
@@ -324,6 +327,9 @@ function injectControlShimIntoHtml(html) {
 </` + `script>`;
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${shim}`);
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${shim}</head>`);
   }
   return `${shim}\n${html}`;
 }

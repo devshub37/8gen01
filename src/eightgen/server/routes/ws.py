@@ -38,7 +38,7 @@ async def websocket_generate(websocket: WebSocket):
         agent = Agent(settings)
         raw_msg = await websocket.receive_text()
         data = json.loads(raw_msg)
-        prompt = data.get("prompt", "").strip()
+        prompt = data.get("prompt", "").strip()[:12000]
         category = data.get("category")
         override_model = data.get("model")
         instant = data.get("instant", False)

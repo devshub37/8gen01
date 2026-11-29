@@ -916,106 +916,415 @@ def synth_physics_slingshot(bp: GameBlueprint, title: str | None = None) -> str:
     pal = bp.to_runtime_palette_js()
     return wrap_eg_document(bp, t, f"""
   const P = {pal};
-  const W = {bp.canvas_width}, H = {bp.canvas_height}, GROUND = H - 44;
-  const ANCHOR = {{ x: 160, y: GROUND - 90 }};
-  let ball, dragging, targets, shotsLeft, aimAng, aimPow;
+  const W = {bp.canvas_width}, H = {bp.canvas_height}, GROUND = H - 48;
+  const ANCHOR = {{ x: 155, y: GROUND - 102 }};
+  const MAT = {{
+    glass: {{ hp: 18, color: '#7dd3fc', border: '#e0f2fe', dmgMul: 1.5, score: 60 }},
+    wood:  {{ hp: 38, color: '#b45309', border: '#f59e0b', dmgMul: 1.0, score: 80 }},
+    stone: {{ hp: 75, color: '#64748b', border: '#cbd5e1', dmgMul: 0.6, score: 120 }}
+  }};
+  const BIRDS = {{
+    red:    {{ r: 14, color: '#ef4444', mass: 1.0, label: 'Red' }},
+    blue:   {{ r: 12, color: '#38bdf8', mass: 0.85, label: 'Blue (Split)' }},
+    yellow: {{ r: 13, color: '#facc15', mass: 0.95, label: 'Yellow (Boost)' }},
+    heavy:  {{ r: 19, color: '#1e293b', mass: 1.85, label: 'Heavy (Smash)' }}
+  }};
 
-  function buildStage(lv) {{
-    targets = [];
-    for (let i = 0; i < 4 + lv; i++) {{
-      targets.push({{ x: 520 + (i % 3) * 95, y: GROUND - 26 - Math.floor(i / 3) * 56, w: 42, h: 48, alive: true }});
+  // 10 progressive handcrafted tower/fortress templates
+  const LEVELS = [
+    {{ birds: ['red','red','red'], pigs: [[610,0],[680,0]], blocks: [[560,0,18,68,'wood'],[650,0,18,68,'wood'],[560,68,108,16,'wood']] }},
+    {{ birds: ['red','yellow','red'], pigs: [[600,0],[670,78]], blocks: [[550,0,18,64,'glass'],[650,0,18,64,'glass'],[550,64,118,14,'wood'],[570,78,18,54,'wood'],[630,78,18,54,'wood'],[570,132,78,14,'glass']] }},
+    {{ birds: ['blue','yellow','red','red'], pigs: [[540,0],[630,0],[720,0]], blocks: [[500,0,18,70,'glass'],[580,0,18,70,'glass'],[670,0,18,70,'glass'],[760,0,18,70,'glass'],[500,70,98,14,'glass'],[670,70,108,14,'glass']] }},
+    {{ birds: ['yellow','heavy','red'], pigs: [[590,0],[660,0],[625,84]], blocks: [[540,0,22,72,'stone'],[700,0,22,72,'stone'],[540,72,182,16,'wood'],[570,88,18,56,'wood'],[670,88,18,56,'wood'],[570,144,118,14,'wood']] }},
+    {{ birds: ['blue','yellow','heavy','red'], pigs: [[530,0],[625,84],[725,0]], blocks: [[490,0,18,68,'wood'],[570,0,18,68,'wood'],[490,68,98,14,'wood'],[585,0,20,72,'stone'],[665,0,20,72,'stone'],[585,72,100,16,'stone'],[685,0,18,68,'glass'],[760,0,18,68,'glass'],[685,68,93,14,'glass']] }},
+    {{ birds: ['heavy','yellow','blue','red'], pigs: [[560,82],[650,0],[740,82]], blocks: [[520,0,20,70,'stone'],[600,0,20,70,'stone'],[520,70,100,16,'wood'],[620,0,18,66,'glass'],[680,0,18,66,'glass'],[620,66,78,14,'glass'],[700,0,20,70,'stone'],[780,0,20,70,'stone'],[700,70,100,16,'wood']] }},
+    {{ birds: ['yellow','blue','heavy','yellow'], pigs: [[550,0],[630,78],[630,152],[720,0]], blocks: [[510,0,18,68,'wood'],[590,0,18,68,'stone'],[670,0,18,68,'stone'],[750,0,18,68,'wood'],[510,68,258,14,'wood'],[585,82,18,58,'glass'],[675,82,18,58,'glass'],[585,140,108,14,'wood']] }},
+    {{ birds: ['heavy','heavy','yellow','blue'], pigs: [[560,0],[640,0],[720,0],[640,84]], blocks: [[515,0,22,74,'stone'],[600,0,22,74,'stone'],[680,0,22,74,'stone'],[765,0,22,74,'stone'],[515,74,272,16,'stone'],[585,90,18,56,'glass'],[695,90,18,56,'glass'],[585,146,128,14,'wood']] }},
+    {{ birds: ['blue','yellow','heavy','yellow','red'], pigs: [[520,0],[595,82],[675,0],[755,82]], blocks: [[485,0,18,68,'glass'],[560,0,18,68,'wood'],[485,68,93,14,'glass'],[570,0,20,72,'stone'],[635,0,20,72,'stone'],[570,72,85,14,'wood'],[655,0,18,68,'wood'],[720,0,18,68,'stone'],[790,0,18,68,'stone'],[720,68,88,14,'wood']] }},
+    {{ birds: ['heavy','yellow','blue','heavy','red'], pigs: [[525,0],[615,82],[615,156],[705,0],[775,82]], blocks: [[490,0,22,72,'stone'],[575,0,22,72,'stone'],[660,0,22,72,'stone'],[745,0,22,72,'stone'],[815,0,22,72,'wood'],[490,72,347,16,'stone'],[575,88,18,58,'wood'],[665,88,18,58,'wood'],[575,146,108,14,'glass'],[745,88,18,58,'glass'],[815,88,18,58,'glass'],[745,146,88,14,'wood']] }}
+  ];
+
+  let screen = 'MENU', unlocked = EG.storage.getNum('8gen_slingshot_unlocked', 1);
+  let starsByLevel = {{}};
+  try {{ starsByLevel = JSON.parse(EG.storage.get('8gen_slingshot_stars', '{{}}') || '{{}}'); }} catch (e) {{}}
+  let curLevel = 1, activeBirds = [], birdQueue = [], blocks = [], pigs = [];
+  let dragging = false, aimAng = -0.62, aimPow = 680, settleT = 0, lastResult = null, levelScore = 0;
+
+  function loadLevel(lv, g) {{
+    curLevel = EG.phys.clamp(lv, 1, LEVELS.length);
+    const spec = LEVELS[curLevel - 1];
+    birdQueue = spec.birds.slice();
+    blocks = spec.blocks.map(b => {{
+      const m = MAT[b[4]] || MAT.wood;
+      return {{ x: b[0], y: GROUND - b[1] - b[3], w: b[2], h: b[3], vy: 0, mat: b[4], hp: m.hp, maxHp: m.hp, alive: true }};
+    }});
+    pigs = spec.pigs.map(p => ({{ x: p[0], y: GROUND - p[1] - 18, r: 17, vy: 0, hp: 16, alive: true }}));
+    activeBirds = []; dragging = false; settleT = 0; levelScore = 0; lastResult = null;
+    spawnNextBird();
+    if (g) {{ g.level = curLevel; g.setState('PLAYING'); }}
+  }}
+
+  function spawnNextBird() {{
+    if (!birdQueue.length) return false;
+    const kind = birdQueue.shift();
+    const spec = BIRDS[kind] || BIRDS.red;
+    activeBirds = [{{
+      x: ANCHOR.x, y: ANCHOR.y, vx: 0, vy: 0, r: spec.r, kind, mass: spec.mass, color: spec.color,
+      flying: false, abilityUsed: false, alive: true, life: 0
+    }}];
+    return true;
+  }}
+
+  function activateAbility(g) {{
+    const b = activeBirds[0];
+    if (!b || !b.flying || b.abilityUsed) return;
+    b.abilityUsed = true;
+    if (b.kind === 'blue') {{
+      EG.sfx.powerup(); EG.fx.ring(b.x, b.y, '#38bdf8', 36, 0.22);
+      const baseAng = Math.atan2(b.vy, b.vx), spd = Math.hypot(b.vx, b.vy);
+      for (const off of [-0.24, 0.24]) {{
+        activeBirds.push({{
+          x: b.x, y: b.y, vx: Math.cos(baseAng + off) * spd, vy: Math.sin(baseAng + off) * spd,
+          r: 10, kind: 'mini', mass: 0.75, color: '#38bdf8', flying: true, abilityUsed: true, alive: true, life: 0
+        }});
+      }}
+    }} else if (b.kind === 'yellow') {{
+      EG.sfx.dash(); b.vx *= 1.85; b.vy *= 1.45;
+      EG.fx.burst(b.x, b.y, '#facc15', 14, 180, {{ shape: 'spark' }});
+    }} else if (b.kind === 'heavy') {{
+      EG.sfx.explosion(); b.vx *= 0.25; b.vy = Math.max(b.vy, 680);
+      EG.fx.ring(b.x, b.y, '#f59e0b', 70, 0.28); EG.camera.shake(7);
+    }} else {{
+      EG.sfx.chirp ? EG.sfx.chirp() : EG.sfx.bounce();
+      EG.fx.ring(b.x, b.y, '#ef4444', 24, 0.18);
     }}
-    ball = {{ x: ANCHOR.x, y: ANCHOR.y, vx: 0, vy: 0, r: 14, flying: false, restT: 0 }};
-    shotsLeft = 5;
+  }}
+
+  function damageBlock(blk, dmg, g) {{
+    const m = MAT[blk.mat] || MAT.wood;
+    blk.hp -= dmg * m.dmgMul;
+    EG.sfx.hit();
+    EG.fx.burst(blk.x + blk.w / 2, blk.y + blk.h / 2, m.border, 5, 110, {{ shape: 'square', gravity: 240 }});
+    if (blk.hp <= 0) {{
+      blk.alive = false; levelScore += m.score; g.addScore(m.score);
+      EG.sfx.explosion(); EG.camera.shake(4);
+      EG.fx.burst(blk.x + blk.w / 2, blk.y + blk.h / 2, m.color, 12, 160, {{ shape: 'square', gravity: 320 }});
+      EG.fx.text('+' + m.score, blk.x + blk.w / 2, blk.y, m.border);
+    }}
+  }}
+
+  function damagePig(pg, dmg, g) {{
+    pg.hp -= dmg;
+    if (pg.hp <= 0 && pg.alive) {{
+      pg.alive = false; levelScore += 500; g.addScore(500);
+      EG.sfx.pickup(); EG.camera.shake(6); EG.fx.hitstop(0.04);
+      EG.fx.burst(pg.x, pg.y, '#4ade80', 16, 200);
+      EG.fx.text('+500', pg.x, pg.y - 14, '#4ade80');
+    }}
+  }}
+
+  function btnHit(ptr, x, y, w, h) {{
+    return ptr.justDown && ptr.x >= x && ptr.x <= x + w && ptr.y >= y && ptr.y <= y + h;
   }}
 
   EG.create({{
     title: {js_t},
-    subtitle: 'Drag slingshot (or Space) to smash all targets',
-    controlsHint: 'Drag & release aim · Arrows + Space fallback · R restart',
-    width: W, height: H, palette: P, touchMode: 'none',
-    init(g) {{ aimAng = -0.65; aimPow = 680; dragging = false; buildStage(g.level); }},
+    subtitle: 'Drag bird backward to aim · Space/Click mid-air for bird power',
+    controlsHint: 'Drag/Release launch · Space/Tap bird ability · R restart · P pause',
+    width: W, height: H, palette: P, touchMode: 'none', customScreens: true,
+    init(g) {{ loadLevel(1, g); screen = 'MENU'; }},
     update(dt, g) {{
       const ptr = EG.input.pointer();
-      if (!ball.flying) {{
-        if (ptr.isDown) {{
-          dragging = true;
-          const dx = EG.phys.clamp(ANCHOR.x - ptr.x, -140, 140);
-          const dy = EG.phys.clamp(ANCHOR.y - ptr.y, -140, 140);
-          aimAng = Math.atan2(dy, dx);
-          aimPow = EG.phys.clamp(Math.hypot(dx, dy) * 6.5, 220, 860);
-        }} else if (dragging) {{
-          dragging = false;
-          ball.vx = Math.cos(aimAng) * aimPow; ball.vy = Math.sin(aimAng) * aimPow;
-          ball.flying = true; shotsLeft--; EG.sfx.jump();
-        }} else {{
-          if (EG.input.isUp()) aimAng = Math.max(-1.3, aimAng - 1.2 * dt);
-          if (EG.input.isDownDir()) aimAng = Math.min(-0.15, aimAng + 1.2 * dt);
-          if (EG.input.justAction()) {{
-            ball.vx = Math.cos(aimAng) * aimPow; ball.vy = Math.sin(aimAng) * aimPow;
-            ball.flying = true; shotsLeft--; EG.sfx.jump();
-          }}
+      if (screen === 'MENU') {{
+        if (btnHit(ptr, W/2 - 120, 250, 240, 48) || EG.input.justAction()) {{ EG.sfx.click(); loadLevel(unlocked, g); screen = 'PLAY'; }}
+        else if (btnHit(ptr, W/2 - 120, 312, 240, 44)) {{ EG.sfx.click(); screen = 'LEVELS'; }}
+        else if (btnHit(ptr, W/2 - 120, 370, 240, 44)) {{ EG.sfx.click(); screen = 'HOWTO'; }}
+        return;
+      }}
+      if (screen === 'LEVELS') {{
+        for (let i = 0; i < LEVELS.length; i++) {{
+          const col = i % 5, row = Math.floor(i / 5);
+          const bx = W/2 - 235 + col * 98, by = 180 + row * 110;
+          if (i + 1 <= unlocked && btnHit(ptr, bx, by, 82, 82)) {{ EG.sfx.click(); loadLevel(i + 1, g); screen = 'PLAY'; return; }}
+        }}
+        if (btnHit(ptr, W/2 - 90, 440, 180, 42) || EG.input.wasPressed('Escape')) {{ EG.sfx.click(); screen = 'MENU'; }}
+        return;
+      }}
+      if (screen === 'HOWTO') {{
+        if (btnHit(ptr, W/2 - 90, 450, 180, 42) || EG.input.justAction()) {{ EG.sfx.click(); screen = 'MENU'; }}
+        return;
+      }}
+      if (screen === 'WIN') {{
+        if (btnHit(ptr, W/2 - 190, 360, 175, 46) || EG.input.justAction()) {{
+          EG.sfx.click();
+          loadLevel(curLevel < LEVELS.length ? curLevel + 1 : 1, g); screen = 'PLAY';
+        }} else if (btnHit(ptr, W/2 + 15, 360, 175, 46)) {{
+          EG.sfx.click(); screen = 'LEVELS';
         }}
         return;
+      }}
+      if (screen === 'LOSE') {{
+        if (btnHit(ptr, W/2 - 190, 360, 175, 46) || EG.input.justAction()) {{ EG.sfx.click(); loadLevel(curLevel, g); screen = 'PLAY'; }}
+        else if (btnHit(ptr, W/2 + 15, 360, 175, 46)) {{ EG.sfx.click(); screen = 'LEVELS'; }}
+        return;
+      }}
+
+      // Top HUD buttons: Pause / Restart / Menu
+      if (btnHit(ptr, W - 260, 14, 76, 28)) {{ EG.sfx.click(); g.state === 'PAUSED' ? g.resume() : g.pause(); return; }}
+      if (btnHit(ptr, W - 176, 14, 76, 28) || EG.input.wasPressed('KeyR')) {{ EG.sfx.click(); loadLevel(curLevel, g); return; }}
+      if (btnHit(ptr, W - 92, 14, 74, 28)) {{ EG.sfx.click(); screen = 'MENU'; return; }}
+
+      const lead = activeBirds[0];
+      if (lead && !lead.flying) {{
+        if (ptr.isDown && ptr.y > 54) {{
+          dragging = true;
+          const dx = EG.phys.clamp(ANCHOR.x - ptr.x, -135, 135);
+          const dy = EG.phys.clamp(ANCHOR.y - ptr.y, -135, 135);
+          aimAng = Math.atan2(dy, dx);
+          aimPow = EG.phys.clamp(Math.hypot(dx, dy) * 6.8, 220, 880);
+        }} else if (dragging) {{
+          dragging = false;
+          lead.vx = Math.cos(aimAng) * aimPow; lead.vy = Math.sin(aimAng) * aimPow;
+          lead.flying = true; EG.sfx.jump();
+        }} else {{
+          if (EG.input.isUp()) aimAng = Math.max(-1.35, aimAng - 1.2 * dt);
+          if (EG.input.isDownDir()) aimAng = Math.min(-0.1, aimAng + 1.2 * dt);
+          if (EG.input.justAction()) {{
+            lead.vx = Math.cos(aimAng) * aimPow; lead.vy = Math.sin(aimAng) * aimPow;
+            lead.flying = true; EG.sfx.jump();
+          }}
+        }}
+      }} else if (lead && lead.flying) {{
+        if (EG.input.justAction() || (ptr.justDown && ptr.y > 54)) activateAbility(g);
       }}
 
       const sub = 4, sdt = dt / sub;
       for (let s = 0; s < sub; s++) {{
-        ball.vy += 980 * sdt;
-        ball.x += ball.vx * sdt; ball.y += ball.vy * sdt;
-        if (ball.y + ball.r > GROUND) {{
-          ball.y = GROUND - ball.r; ball.vy = -Math.abs(ball.vy) * 0.65; ball.vx *= 0.86;
-          if (Math.abs(ball.vy) > 40) EG.sfx.bounce();
+        // Bird flight & collisions
+        for (const b of activeBirds) {{
+          if (!b.alive || !b.flying) continue;
+          b.life += sdt; b.vy += 940 * sdt;
+          b.x += b.vx * sdt; b.y += b.vy * sdt;
+          if (Math.random() < 0.28) EG.fx.trail(b.x, b.y, b.color, 3, 0.25);
+          if (b.y + b.r > GROUND) {{
+            b.y = GROUND - b.r;
+            if (b.kind === 'heavy' && Math.abs(b.vy) > 220) {{
+              EG.camera.shake(9); EG.fx.ring(b.x, GROUND, '#f59e0b', 95, 0.3);
+              for (const blk of blocks) if (blk.alive && EG.phys.dist(b.x, b.y, blk.x + blk.w/2, blk.y + blk.h/2) < 95) damageBlock(blk, 40, g);
+              for (const pg of pigs) if (pg.alive && EG.phys.dist(b.x, b.y, pg.x, pg.y) < 95) damagePig(pg, 35, g);
+            }}
+            b.vy = -Math.abs(b.vy) * 0.45; b.vx *= 0.82;
+          }}
+          if (b.x - b.r < 0 || b.x + b.r > W) {{ b.vx *= -0.6; b.x = EG.phys.clamp(b.x, b.r, W - b.r); }}
+          for (const blk of blocks) {{
+            if (!blk.alive) continue;
+            if (EG.phys.circleRect(b.x, b.y, b.r, blk)) {{
+              const impact = Math.hypot(b.vx, b.vy) * 0.08 * b.mass;
+              damageBlock(blk, Math.max(12, impact), g);
+              b.vx *= 0.65; b.vy *= -0.45;
+              if (b.kind === 'heavy') {{ EG.camera.shake(7); }}
+            }}
+          }}
+          for (const pg of pigs) {{
+            if (pg.alive && EG.phys.dist(b.x, b.y, pg.x, pg.y) < b.r + pg.r) {{
+              damagePig(pg, Math.max(18, Math.hypot(b.vx, b.vy) * 0.09 * b.mass), g);
+              b.vx *= 0.7;
+            }}
+          }}
         }}
-        if (ball.x - ball.r < 0 || ball.x + ball.r > W) {{ ball.vx *= -0.7; ball.x = EG.phys.clamp(ball.x, ball.r, W - ball.r); }}
-        for (const tg of targets) {{
-          if (tg.alive && EG.phys.circleRect(ball.x, ball.y, ball.r, tg)) {{
-            tg.alive = false; ball.vx *= 0.72; ball.vy *= 0.72;
-            g.addScore(150); EG.sfx.explosion(); EG.camera.shake(6);
-            EG.fx.burst(tg.x + tg.w / 2, tg.y + tg.h / 2, P.danger, 14, 180);
+        // Gravity & collapse on blocks and pigs
+        for (const blk of blocks) {{
+          if (!blk.alive) continue;
+          blk.vy += 880 * sdt; blk.y += blk.vy * sdt;
+          if (blk.y + blk.h >= GROUND) {{
+            if (blk.vy > 210) damageBlock(blk, blk.vy * 0.08, g);
+            blk.y = GROUND - blk.h; blk.vy = 0;
+          }}
+          for (const other of blocks) {{
+            if (other === blk || !other.alive) continue;
+            if (blk.vy > 0 && blk.x < other.x + other.w && blk.x + blk.w > other.x && blk.y + blk.h > other.y && blk.y < other.y) {{
+              blk.y = other.y - blk.h; blk.vy = 0;
+            }}
+          }}
+        }}
+        for (const pg of pigs) {{
+          if (!pg.alive) continue;
+          pg.vy += 880 * sdt; pg.y += pg.vy * sdt;
+          if (pg.y + pg.r >= GROUND) {{
+            if (pg.vy > 190) damagePig(pg, pg.vy * 0.1, g);
+            pg.y = GROUND - pg.r; pg.vy = 0;
+          }}
+          for (const blk of blocks) {{
+            if (!blk.alive) continue;
+            if (EG.phys.circleRect(pg.x, pg.y, pg.r, blk)) {{
+              if (blk.vy > 110) damagePig(pg, blk.vy * 0.14, g);
+              pg.y = Math.min(pg.y, blk.y - pg.r); pg.vy = 0;
+            }}
           }}
         }}
       }}
-      if (Math.hypot(ball.vx, ball.vy) < 40 && ball.y > GROUND - 30) {{
-        ball.restT += dt;
-        if (ball.restT > 0.45) {{
-          if (targets.every(tg => !tg.alive)) {{ g.level++; EG.sfx.powerup(); buildStage(g.level); }}
-          else if (shotsLeft <= 0) {{ g.gameOver(); }}
-          else {{ ball = {{ x: ANCHOR.x, y: ANCHOR.y, vx: 0, vy: 0, r: 14, flying: false, restT: 0 }}; }}
+
+      if (pigs.every(p => !p.alive)) {{
+        const bonus = birdQueue.length * 400;
+        if (bonus) g.addScore(bonus);
+        const stars = birdQueue.length >= 2 ? 3 : (birdQueue.length >= 1 ? 2 : 1);
+        starsByLevel[curLevel] = Math.max(starsByLevel[curLevel] || 0, stars);
+        unlocked = Math.max(unlocked, Math.min(LEVELS.length, curLevel + 1));
+        EG.storage.set('8gen_slingshot_unlocked', unlocked);
+        EG.storage.set('8gen_slingshot_stars', JSON.stringify(starsByLevel));
+        lastResult = {{ stars, bonus }};
+        EG.sfx.win(); screen = 'WIN';
+        return;
+      }}
+
+      if (lead && lead.flying) {{
+        const moving = activeBirds.some(b => b.alive && Math.hypot(b.vx, b.vy) > 36 && b.life < 5.5);
+        if (!moving) settleT += dt; else settleT = 0;
+        if (settleT > 0.7 || lead.life > 6) {{
+          settleT = 0;
+          if (!spawnNextBird()) {{ EG.sfx.gameover(); screen = 'LOSE'; }}
         }}
-      }} else {{
-        ball.restT = 0;
       }}
     }},
     draw(ctx, g) {{
-      ctx.fillStyle = P.bg; ctx.fillRect(0, 0, W, H);
-      EG.camera.begin(ctx);
-      ctx.fillStyle = P.surface; ctx.fillRect(0, GROUND, W, H - GROUND);
-      ctx.strokeStyle = P.muted; ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.moveTo(ANCHOR.x, GROUND); ctx.lineTo(ANCHOR.x, ANCHOR.y); ctx.stroke();
+      // Bright cartoon sky, clouds & rolling hills
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#38bdf8'); sky.addColorStop(0.75, '#bae6fd'); sky.addColorStop(1, '#dcfce7');
+      ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let i = 0; i < 4; i++) {{
+        const cx = ((i * 250 + g.time * 12) % (W + 160)) - 80, cy = 85 + (i % 2) * 42;
+        ctx.beginPath(); ctx.arc(cx, cy, 24, 0, Math.PI * 2); ctx.arc(cx + 22, cy - 8, 28, 0, Math.PI * 2); ctx.arc(cx + 46, cy, 22, 0, Math.PI * 2); ctx.fill();
+      }}
+      ctx.fillStyle = '#4ade80';
+      ctx.beginPath(); ctx.arc(220, GROUND + 80, 220, Math.PI, 0); ctx.arc(640, GROUND + 90, 260, Math.PI, 0); ctx.fill();
 
-      if (!ball.flying) {{
-        ctx.fillStyle = P.accent;
-        for (let i = 1; i <= 8; i++) {{
-          const t = i * 0.07;
-          const px = ANCHOR.x + Math.cos(aimAng) * aimPow * t;
-          const py = ANCHOR.y + Math.sin(aimAng) * aimPow * t + 0.5 * 980 * t * t;
-          ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+      EG.camera.begin(ctx);
+      ctx.fillStyle = '#15803d'; ctx.fillRect(0, GROUND, W, 14);
+      ctx.fillStyle = '#78350f'; ctx.fillRect(0, GROUND + 14, W, H - GROUND - 14);
+
+      // Slingshot fork
+      ctx.strokeStyle = '#713f12'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(ANCHOR.x, GROUND); ctx.lineTo(ANCHOR.x, ANCHOR.y + 12); ctx.lineTo(ANCHOR.x - 14, ANCHOR.y - 8); ctx.moveTo(ANCHOR.x, ANCHOR.y + 12); ctx.lineTo(ANCHOR.x + 12, ANCHOR.y - 6); ctx.stroke();
+
+      // Dotted trajectory & band
+      const lead = activeBirds[0];
+      if (lead && !lead.flying && screen === 'PLAY') {{
+        const bx = dragging ? ANCHOR.x - Math.cos(aimAng) * Math.min(80, aimPow * 0.09) : ANCHOR.x;
+        const by = dragging ? ANCHOR.y - Math.sin(aimAng) * Math.min(80, aimPow * 0.09) : ANCHOR.y;
+        ctx.strokeStyle = '#451a03'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(ANCHOR.x - 12, ANCHOR.y - 6); ctx.lineTo(bx, by); ctx.lineTo(ANCHOR.x + 12, ANCHOR.y - 6); ctx.stroke();
+        ctx.fillStyle = 'rgba(15,23,42,0.55)';
+        for (let i = 1; i <= 12; i++) {{
+          const tt = i * 0.055;
+          const px = ANCHOR.x + Math.cos(aimAng) * aimPow * tt;
+          const py = ANCHOR.y + Math.sin(aimAng) * aimPow * tt + 0.5 * 940 * tt * tt;
+          if (py > GROUND) break;
+          ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2); ctx.fill();
         }}
       }}
-      for (const tg of targets) {{
-        if (!tg.alive) continue;
-        ctx.fillStyle = P.danger; ctx.fillRect(tg.x, tg.y, tg.w, tg.h);
-        ctx.strokeStyle = P.accent; ctx.lineWidth = 2; ctx.strokeRect(tg.x, tg.y, tg.w, tg.h);
+
+      // Blocks
+      for (const blk of blocks) {{
+        if (!blk.alive) continue;
+        const m = MAT[blk.mat] || MAT.wood;
+        ctx.fillStyle = m.color; ctx.fillRect(blk.x, blk.y, blk.w, blk.h);
+        ctx.strokeStyle = m.border; ctx.lineWidth = 2; ctx.strokeRect(blk.x, blk.y, blk.w, blk.h);
       }}
-      ctx.fillStyle = P.primary; ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+      // Pigs
+      for (const pg of pigs) {{
+        if (!pg.alive) continue;
+        ctx.fillStyle = '#22c55e'; ctx.beginPath(); ctx.arc(pg.x, pg.y, pg.r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#14532d'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(pg.x - 6, pg.y - 3, 4, 0, Math.PI * 2); ctx.arc(pg.x + 6, pg.y - 3, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(pg.x - 6, pg.y - 3, 1.8, 0, Math.PI * 2); ctx.arc(pg.x + 6, pg.y - 3, 1.8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#86efac'; ctx.beginPath(); ctx.ellipse(pg.x, pg.y + 4, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+      }}
+      // Remaining bird queue
+      birdQueue.forEach((bk, idx) => {{
+        const sp = BIRDS[bk] || BIRDS.red;
+        ctx.fillStyle = sp.color; ctx.beginPath(); ctx.arc(70 - idx * 24, GROUND - sp.r, sp.r * 0.85, 0, Math.PI * 2); ctx.fill();
+      }});
+      // Active birds
+      for (const b of activeBirds) {{
+        if (!b.alive) continue;
+        ctx.fillStyle = b.color; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(b.x + 4, b.y - 3, 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(b.x + 5, b.y - 3, 1.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f97316'; ctx.beginPath(); ctx.moveTo(b.x + b.r - 2, b.y); ctx.lineTo(b.x + b.r + 7, b.y + 3); ctx.lineTo(b.x + b.r - 2, b.y + 6); ctx.fill();
+      }}
       EG.fx.draw(ctx);
       EG.camera.end(ctx);
-      EG.ui.hud(ctx, W, [
-        {{ label: 'STAGE', value: g.level, color: P.primary }},
-        {{ label: 'SHOTS', value: shotsLeft, color: P.accent }},
-        {{ label: 'SCORE', value: g.score, color: P.text }}
-      ], P);
+
+      // Top HUD bar
+      ctx.fillStyle = 'rgba(15,23,42,0.78)'; ctx.fillRect(0, 0, W, 48);
+      ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('LEVEL ' + curLevel + '/10   SCORE: ' + g.score + '   BIRDS: ' + (birdQueue.length + (lead && !lead.flying ? 1 : 0)) + ' (' + (lead ? (BIRDS[lead.kind]?.label || 'Bird') : '-') + ')', 16, 24);
+      for (const [bx, lbl, col] of [[W - 260, g.state === 'PAUSED' ? 'RESUME' : 'PAUSE', '#334155'], [W - 176, 'RESTART', '#334155'], [W - 92, 'MENU', '#475569']]) {{
+        ctx.fillStyle = col; ctx.fillRect(bx, 10, 74, 28);
+        ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(lbl, bx + 37, 24);
+      }}
+
+      function drawBtn(x, y, w, h, label, bg) {{
+        ctx.fillStyle = bg; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 17px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + w / 2, y + h / 2);
+      }}
+
+      if (screen === 'MENU') {{
+        ctx.fillStyle = 'rgba(15,23,42,0.72)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#facc15'; ctx.font = '900 40px sans-serif';
+        ctx.fillText({js_t}, W / 2, 165);
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '15px sans-serif';
+        ctx.fillText('4 Bird Powers · Wood / Glass / Stone Physics · 10 Levels', W / 2, 206);
+        drawBtn(W/2 - 120, 250, 240, 48, '▶ PLAY', '#16a34a');
+        drawBtn(W/2 - 120, 312, 240, 44, 'LEVELS (1-' + unlocked + ')', '#0284c7');
+        drawBtn(W/2 - 120, 370, 240, 44, 'HOW TO PLAY', '#475569');
+      }} else if (screen === 'LEVELS') {{
+        ctx.fillStyle = 'rgba(15,23,42,0.85)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#facc15'; ctx.font = '900 32px sans-serif';
+        ctx.fillText('SELECT LEVEL', W / 2, 115);
+        for (let i = 0; i < LEVELS.length; i++) {{
+          const col = i % 5, row = Math.floor(i / 5);
+          const bx = W/2 - 235 + col * 98, by = 180 + row * 110;
+          const open = i + 1 <= unlocked;
+          drawBtn(bx, by, 82, 82, open ? ('L' + (i + 1) + ' ' + '★'.repeat(starsByLevel[i + 1] || 0)) : 'LOCK', open ? '#0284c7' : '#334155');
+        }}
+        drawBtn(W/2 - 90, 440, 180, 42, 'BACK', '#475569');
+      }} else if (screen === 'HOWTO') {{
+        ctx.fillStyle = 'rgba(15,23,42,0.88)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#38bdf8'; ctx.font = '900 30px sans-serif';
+        ctx.fillText('HOW TO PLAY', W / 2, 120);
+        ctx.fillStyle = '#f8fafc'; ctx.font = '16px sans-serif';
+        ['1. Drag backward from the slingshot (or Up/Down + Space) and release to launch.',
+         '2. Click, tap, or press Space in mid-air to trigger bird abilities:',
+         '   Red: Balanced · Blue: 3-Way Split · Yellow: Turbo Boost · Heavy: Slam!',
+         '3. Smash Glass, Wood, and Stone fortresses to eliminate all green creatures.'].forEach((line, idx) => {{
+          ctx.fillText(line, W / 2, 200 + idx * 42);
+        }});
+        drawBtn(W/2 - 90, 450, 180, 42, 'BACK', '#0284c7');
+      }} else if (screen === 'WIN') {{
+        ctx.fillStyle = 'rgba(15,23,42,0.82)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#4ade80'; ctx.font = '900 40px sans-serif';
+        ctx.fillText('LEVEL ' + curLevel + ' CLEARED!', W / 2, 185);
+        ctx.fillStyle = '#facc15'; ctx.font = '34px sans-serif';
+        ctx.fillText('★'.repeat(lastResult?.stars || 1) + '☆'.repeat(3 - (lastResult?.stars || 1)), W / 2, 240);
+        ctx.fillStyle = '#f8fafc'; ctx.font = '18px sans-serif';
+        ctx.fillText('Score: ' + g.score + '  (Bird Bonus +' + (lastResult?.bonus || 0) + ')', W / 2, 295);
+        drawBtn(W/2 - 190, 360, 175, 46, curLevel < 10 ? 'NEXT LEVEL ▶' : 'PLAY AGAIN', '#16a34a');
+        drawBtn(W/2 + 15, 360, 175, 46, 'LEVELS', '#0284c7');
+      }} else if (screen === 'LOSE') {{
+        ctx.fillStyle = 'rgba(15,23,42,0.82)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#f43f5e'; ctx.font = '900 40px sans-serif';
+        ctx.fillText('OUT OF BIRDS!', W / 2, 210);
+        ctx.fillStyle = '#f8fafc'; ctx.font = '18px sans-serif';
+        ctx.fillText('Score: ' + g.score, W / 2, 265);
+        drawBtn(W/2 - 190, 360, 175, 46, 'RETRY', '#ea580c');
+        drawBtn(W/2 + 15, 360, 175, 46, 'LEVELS', '#0284c7');
+      }}
     }}
   }});
     """)

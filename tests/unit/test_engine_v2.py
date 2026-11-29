@@ -250,3 +250,92 @@ def test_new_archetype_routes_and_smart_synthesis(monkeypatch, tmp_path):
     td_html = synthesize_game("Build a cyber tower defense with frost turrets")
     assert GameValidator.validate(td_html).is_valid
     assert "TOWER" in td_html
+
+
+def test_menu_gated_and_custom_screen_games_start_cleanly():
+    # 1. EG game with an HTML overlay Play button + custom <style> + <input>
+    html_menu_eg = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Slingshot Smash: Bird Quest</title>
+  <style>body { background: #123; display: block; } #menu { position: fixed; inset: 0; }</style>
+</head>
+<body>
+  <div id="menu">
+    <button id="play-btn">Play</button>
+    <input id="sfx-toggle" type="checkbox" checked />
+  </div>
+  <canvas id="gameCanvas" width="900" height="560"></canvas>
+  <!-- 8GEN_RUNTIME -->
+  <script>
+    let started = false;
+    document.getElementById('sfx-toggle').addEventListener('change', () => {});
+    document.getElementById('play-btn').addEventListener('click', () => {
+      document.getElementById('menu').style.display = 'none';
+      started = true;
+    });
+    EG.create({
+      title: 'Slingshot Smash: Bird Quest',
+      width: 900,
+      height: 560,
+      init(g) {},
+      update(dt, g) {
+        if (!started) return;
+        g.addScore(1);
+      },
+      draw(ctx, g) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(10, 10, 80, 80);
+        if (started) ctx.fillRect(100, 100, 40, 40);
+      }
+    });
+  </script>
+</body>
+</html>"""
+    compiled = EngineCompiler.compile(html_menu_eg)
+    # Must preserve custom body display: block instead of injecting shell body flex
+    assert "body { display: flex;" not in compiled
+    res = GameValidator.validate(compiled)
+    assert res.is_valid, f"HTML menu EG game failed: {res.errors}"
+
+    # 2. Standalone non-EG game that only starts rAF when Play button is clicked
+    standalone_menu = """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Bird Quest</title></head>
+<body>
+  <div id="main-menu"><button id="start-btn">Start Game</button></div>
+  <canvas id="c" width="800" height="500"></canvas>
+  <script>
+    const ctx = document.getElementById('c').getContext('2d');
+    function loop() {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(20, 20, 40, 40);
+      requestAnimationFrame(loop);
+    }
+    document.getElementById('start-btn').addEventListener('click', () => {
+      document.getElementById('main-menu').style.display = 'none';
+      requestAnimationFrame(loop);
+    });
+    window.addEventListener('keydown', (e) => { e.preventDefault(); });
+  </script>
+</body>
+</html>"""
+    res2 = GameValidator.validate(standalone_menu)
+    assert res2.is_valid, f"Standalone menu game failed: {res2.errors}"
+
+
+def test_slingshot_smash_prompt_synthesizes_10_level_playable_game():
+    prompt = (
+        'Create a fully playable, high-quality 2D physics-based slingshot puzzle game '
+        'inspired by Angry Birds. Give the game an original name: "Slingshot Smash: Bird Quest". '
+        'Red Bird, Blue Bird, Yellow Bird, Heavy Bird, wood glass stone blocks, 10 levels.'
+    )
+    html = synthesize_game(prompt)
+    res = GameValidator.validate(html)
+    assert res.is_valid, f"Slingshot Smash failed validation: {res.errors}"
+    assert not res.warnings, f"Unexpected warnings: {res.warnings}"
+    assert "Slingshot Smash" in html
+    assert "LEVELS" in html and "SELECT LEVEL" in html
+    assert "customScreens: true" in html
+

@@ -196,7 +196,10 @@ _EMBED_CONTROL_SCRIPT = """<script>
       event = document.createEvent("Event");
       event.initEvent(init.key, true, true);
     }
-    (document.body || document).dispatchEvent(event);
+    var keyTarget = (document.activeElement && document.activeElement !== document.body)
+      ? document.activeElement
+      : (document.body || document);
+    keyTarget.dispatchEvent(event);
   }
   window.addEventListener("message", function (e) {
     if (e.source !== window.parent) return;

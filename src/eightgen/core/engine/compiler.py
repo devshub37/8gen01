@@ -9,6 +9,7 @@ from eightgen.core.engine.blueprint import GameBlueprint
 from eightgen.core.engine.runtime import (
     EIGHTGEN_RUNTIME_JS,
     EIGHTGEN_SHELL_CSS,
+    EIGHTGEN_TOUCH_CSS,
     RUNTIME_END_MARKER,
     RUNTIME_PLACEHOLDER,
     RUNTIME_START_MARKER,
@@ -124,14 +125,19 @@ class EngineCompiler:
                 code = code.replace(RUNTIME_PLACEHOLDER, "")
             return code
 
-        # Ensure touch overlay + responsive shell CSS exists when compiling EG games.
+        # Ensure touch overlay CSS exists; only add full shell CSS if the document
+        # has no custom <style> block so bespoke game UIs are never overridden.
         if "#eg-touch-layer" not in code and _TOUCH_CSS_START not in code:
+            has_custom_style = bool(re.search(r"<style\b", code, re.IGNORECASE))
             bg = blueprint.theme.bg if blueprint else "#070b14"
             text = blueprint.theme.text if blueprint else "#f8fafc"
+            if has_custom_style:
+                css_body = EIGHTGEN_TOUCH_CSS
+            else:
+                css_body = f":root {{ --eg-bg: {bg}; --eg-text: {text}; }}\n{EIGHTGEN_SHELL_CSS}"
             css_block = (
                 f"<style>\n{_TOUCH_CSS_START}\n"
-                f":root {{ --eg-bg: {bg}; --eg-text: {text}; }}\n"
-                f"{EIGHTGEN_SHELL_CSS}\n"
+                f"{css_body}\n"
                 f"{_TOUCH_CSS_END}\n</style>"
             )
             head_close = re.search(r"</head>", code, re.IGNORECASE)
