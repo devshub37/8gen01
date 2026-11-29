@@ -14,6 +14,7 @@ from eightgen.core.engine.archetypes import (
     build_cyber_snake_game,
     build_flappy_drone_game,
     build_platformer_game,
+    build_smart_archetype,
 )
 from eightgen.server.security import GAME_SANDBOX_CSP
 from eightgen.utils.logger import get_logger
@@ -265,7 +266,7 @@ def get_archetype_html(name: str, ctrl: bool = False):
     elif "drone" in n or "flappy" in n:
         html = build_flappy_drone_game("Aero Drone Odyssey")
     else:
-        html = build_space_shooter_game("Neon Space Defender")
+        html = build_smart_archetype(n.replace("-", " "))
     return _game_response(html)
 
 
