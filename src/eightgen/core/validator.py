@@ -19,6 +19,9 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from typing import List, Optional, Tuple
 
+from eightgen.core.engine.compiler import EngineCompiler
+from eightgen.core.engine.verifier import RuntimeVerifier
+
 
 @dataclass
 class ValidationResult:
@@ -378,7 +381,11 @@ class GameValidator:
         return None
 
     @staticmethod
-    def validate(html_code: str, check_js: bool = True) -> ValidationResult:
+    def validate(
+        html_code: str,
+        check_js: bool = True,
+        runtime_check: bool = True,
+    ) -> ValidationResult:
         errors: List[str] = []
         warnings: List[str] = []
 
@@ -406,23 +413,26 @@ class GameValidator:
 
         # 2. Script extraction and JavaScript sanity checks.
         scripts = parser.scripts
+        user_scripts = EngineCompiler.extract_user_scripts(scripts)
         if not scripts:
             errors.append("Missing <script> tag with game logic.")
         else:
-            total_script_len = sum(len(code.strip()) for _, code in scripts)
-            if total_script_len < 50:
+            total_script_len = sum(len(code.strip()) for _, code in user_scripts)
+            if total_script_len < 40:
                 errors.append("Script tag appears empty or too short to contain game logic.")
             elif check_js:
                 errors.extend(_check_scripts(scripts, check_js=check_js))
 
-        # 3. Visual container (Canvas or DOM container).
-        has_canvas = "<canvas" in code_lower
+        # 3. Visual container (Canvas, DOM container, or managed EG.create shell).
+        all_js = "\n".join(code for _, code in scripts).lower()
+        uses_eg_create = "eg.create(" in all_js
+        has_canvas = "<canvas" in code_lower or uses_eg_create
         has_container = "id=" in code_lower or "class=" in code_lower
         if not has_canvas and not has_container:
             errors.append("Missing visual container (no <canvas> or interactive DOM element found).")
 
         # 4. Interactivity (loop or event listeners).
-        has_raf = "requestanimationframe" in code_lower
+        has_raf = "requestanimationframe" in code_lower or uses_eg_create
         has_interval = "setinterval" in code_lower
         has_events = (
             "addeventlistener" in code_lower
@@ -430,13 +440,20 @@ class GameValidator:
             or "onclick" in code_lower
             or "onkeyup" in code_lower
             or "ontouchstart" in code_lower
+            or uses_eg_create
         )
 
         if not (has_raf or has_interval or has_events):
             errors.append("Game does not appear to have an update loop or user input event listeners.")
 
+        # 5. Headless Node sandbox runtime execution probe (catches ReferenceError,
+        # TypeError, infinite loops, and blank canvases without needing Playwright).
+        if not errors and check_js and runtime_check:
+            probe_err = RuntimeVerifier.probe(html_code)
+            if probe_err:
+                errors.append(probe_err)
+
         # Warning checks (quality guidance, never a hard failure).
-        all_js = "\n".join(code for _, code in scripts).lower()
         if "audio" not in code_lower and "audiocontext" not in code_lower:
             warnings.append("No Web Audio API detected for sound effects.")
         has_touch = any(

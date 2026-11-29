@@ -105,6 +105,10 @@ class Settings(BaseSettings):
         default=True,
         description="Run JavaScript syntax checks (via node, when available) during validation",
     )
+    runtime_probe: bool = Field(
+        default=True,
+        description="Execute generated games in a headless Node sandbox to catch runtime bugs",
+    )
     smoke_test: bool = Field(
         default=False,
         description="Run a headless browser smoke test on generated games (requires playwright)",
